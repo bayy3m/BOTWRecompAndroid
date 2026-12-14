@@ -1,0 +1,324 @@
+name: Android build (Android 10+, API 29)
+
+# Builds both packages of the app - "standard" (com.botwrecomp.android) and "antutu" (com.antutu.ABenchMark) - as
+# release APKs for arm64-v8a with minSdk 29 (Android 10), then checks what can be checked without a phone:
+#   - the APKs' manifests (minSdk, package, ABI);
+#   - every native library's symbols against the NDK's API 29 stubs (android/tools/check_api_compat.sh);
+#   - the Java code's API levels (gradlew lintStandardRelease, the NewApi check).
+# Run it from the Actions tab: Run workflow. First run: about 1 to 2 hours (the native dependencies are built from
+# source and cached afterwards). The APKs come out as the artifact "BOTWRecompAndroid-apks", and as a release when asked.
+#
+# Phone only (no PC): put code-android10.zip in the repository root (Add file > Upload files) and run this workflow with
+# "Apply the uploaded ZIP" on; the ZIP is unpacked into the repository, committed (without .github/workflows/: a workflow
+# can't change workflow files) and built. See docs/ANDROID10-COMPAT.md.
+#
+# Optional repository secrets for a fixed signing key (without one, the key is made once and kept in the Actions cache;
+# an APK signed with another key can't update the installed one - Android asks to uninstall first, which deletes the app's
+# files, including copied game data):
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply_zip:
+        description: "Apply the uploaded code-android10*.zip (repository root) before building"
+        type: boolean
+        default: true
+      strict_api_check:
+        description: "Fail the run when a native library needs a symbol Android 10 doesn't have"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Also publish the APKs as a (pre-)release of this repository"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write  # only to commit the unpacked ZIP and to publish a release when asked
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NDK_VERSION: "30.0.16248370"
+  CMAKE_VERSION: "3.30.4"
+  APP_DIR: android/botwrecompandroid
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift \
+                      /opt/hostedtoolcache/CodeQL "$AGENT_TOOLSDIRECTORY/CodeQL" || true
+          df -h / | tail -1
+
+      - name: Apply the uploaded ZIP
+        if: ${{ inputs.apply_zip }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          zips=(code-android10*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "No code-android10*.zip in the repository root: building the repository as it is."
+            exit 0
+          fi
+          for z in "${zips[@]}"; do
+            echo "::group::Applying $z"
+            tmp="$RUNNER_TEMP/zip-apply"
+            rm -rf "$tmp" && mkdir -p "$tmp"
+            unzip -q -o "$z" -d "$tmp"
+            src="$tmp"
+            entries=("$tmp"/*)
+            # a wrapper folder around the repository (GitHub's "Download ZIP" makes BOTWRecompAndroid-main/)
+            if [ ${#entries[@]} -eq 1 ] && [ -d "${entries[0]}" ] && [ ! -d "$tmp/android" ]; then src="${entries[0]}"; fi
+            if [ ! -f "$src/$APP_DIR/app/build.gradle.kts" ]; then
+              echo "::error::$z doesn't look like this repository ($APP_DIR/app/build.gradle.kts not found in it)"
+              exit 1
+            fi
+            # (.github/workflows is left out: the token a workflow runs with can't push changes to workflow files)
+            (cd "$src" && tar cf - --exclude='./.git' --exclude='./.github/workflows' .) | tar xf - --no-same-owner
+            git rm -q -f -- "$z"
+            echo "::endgroup::"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- . ':(exclude)third_party/libadrenotools'
+          if git diff --cached --quiet; then
+            echo "The ZIP changed nothing."
+          else
+            git commit -q -m "Apply code-android10.zip (Android 10 / API 29 port)"
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "Committed and pushed to ${GITHUB_REF_NAME}."
+            else
+              echo "::warning::Could not push the unpacked files to ${GITHUB_REF_NAME} (protected branch?). This run builds them anyway; commit them yourself to keep them."
+            fi
+          fi
+
+      - name: libadrenotools (the Vulkan driver loader)
+        run: |
+          set -euo pipefail
+          d=third_party/libadrenotools
+          if [ ! -f "$d/CMakeLists.txt" ]; then
+            # (a repository made from a ZIP has the folder but not the submodule's files)
+            echo "third_party/libadrenotools is empty: cloning https://github.com/bylaws/libadrenotools"
+            git clone --recursive https://github.com/bylaws/libadrenotools.git "$d"
+          fi
+          echo "libadrenotools at $(git -C "$d" rev-parse HEAD 2>/dev/null || echo '?')"
+          test -f "$d/CMakeLists.txt"
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK, NDK and CMake
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?ANDROID_HOME is not set on this runner}"
+          sudo chown -R "$USER" "$ANDROID_HOME" || true
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(command -v sdkmanager)"
+          set +o pipefail; yes | "$SDKM" --licenses >/dev/null 2>&1 || true; set -o pipefail
+          "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" || true
+          "$SDKM" --install "cmake;${CMAKE_VERSION}" || { echo "::error::sdkmanager has no cmake;${CMAKE_VERSION}"; "$SDKM" --list 2>/dev/null | grep -i "cmake;" || true; exit 1; }
+          NDK="$ANDROID_HOME/ndk/${NDK_VERSION}"
+          "$SDKM" --install "ndk;${NDK_VERSION}" || true
+          if [ ! -f "$NDK/source.properties" ]; then
+            echo "sdkmanager did not install the NDK: downloading android-ndk-r30 from dl.google.com"
+            curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r30-linux.zip
+            rm -rf "$RUNNER_TEMP/ndk-x" && mkdir -p "$RUNNER_TEMP/ndk-x" "$ANDROID_HOME/ndk"
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP/ndk-x"
+            mv "$RUNNER_TEMP"/ndk-x/android-ndk-* "$NDK"
+          fi
+          grep Pkg.Revision "$NDK/source.properties"
+          if ! grep -q "Pkg.Revision *= *${NDK_VERSION}" "$NDK/source.properties"; then
+            echo "::error::The NDK is not ${NDK_VERSION} (the version the app's build.gradle.kts and android/deps/*.sh name)"; exit 1
+          fi
+          test -x "$ANDROID_HOME/cmake/${CMAKE_VERSION}/bin/cmake"
+          {
+            echo "ANDROID_NDK=$NDK"
+            echo "ANDROID_NDK_LINUX=$NDK"
+            echo "ANDROID_NDK_ROOT=$NDK"
+          } >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmake/${CMAKE_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Restore the native dependencies (cache)
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            android/deps/out
+            android/deps/src
+          key: deps-api29-ndk${{ env.NDK_VERSION }}-${{ hashFiles('android/deps/*.sh', 'android/deps/*.patch', 'android/gen/lz4/*.py') }}
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/botwrecompandroid/**/*.gradle.kts', 'android/botwrecompandroid/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Native dependencies (SDL3, shaderc, Opus, volk, DejaVu) at API 29
+        run: bash android/deps/build_deps.sh
+
+      - name: FFmpeg at API 29
+        run: |
+          set -euo pipefail
+          if [ -f android/deps/out/lib/libavformat.so ]; then echo "FFmpeg: from the cache"; else bash android/deps/build_ffmpeg.sh; fi
+
+      - name: The game code builder (Python, zig, capstone, unicorn, lz4) at API 29
+        run: bash android/deps/build_gen_deps.sh
+
+      - name: Save the native dependencies (cache)
+        if: ${{ steps.deps-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            android/deps/out
+            android/deps/src
+          key: deps-api29-ndk${{ env.NDK_VERSION }}-${{ hashFiles('android/deps/*.sh', 'android/deps/*.patch', 'android/gen/lz4/*.py') }}
+
+      - name: Signing key
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KS_B64:-}" ]; then
+            mkdir -p "$HOME/.botwrecompandroid"
+            printf '%s' "$KS_B64" | base64 -d > "$HOME/.botwrecompandroid/release.jks"
+            {
+              echo "storeFile=$HOME/.botwrecompandroid/release.jks"
+              echo "storePassword=$KS_PASS"
+              echo "keyAlias=$KS_ALIAS"
+              echo "keyPassword=${KEY_PASS:-$KS_PASS}"
+            } > "$HOME/.botwrecompandroid/keystore.properties"
+            echo "SIGNING=release key from the repository secrets" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING=debug key (kept in the Actions cache; set the ANDROID_KEYSTORE_* secrets for a fixed one)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Debug signing key (kept between runs, used when there is no release key)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Build both APKs (standard and AnTuTu)
+        working-directory: android/botwrecompandroid
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" assembleRelease
+
+      - name: Collect the APKs
+        id: apks
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for v in standard antutu; do
+            f=$(ls "$APP_DIR"/app/build/outputs/apk/$v/release/*.apk | head -1)
+            cp "$f" "dist/BOTWRecompAndroid-$v-android10.apk"
+          done
+          ls -la dist
+
+      - name: Check the manifests
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          fail=0
+          for apk in dist/*.apk; do
+            "$BT/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+            echo "::group::$apk"
+            grep -E "^package:|^sdkVersion|^targetSdkVersion|^native-code|READ_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|vulkan" "$RUNNER_TEMP/badging.txt" || true
+            echo "::endgroup::"
+            grep -q "^sdkVersion:'29'" "$RUNNER_TEMP/badging.txt" || { echo "::error::$apk: minSdkVersion is not 29"; fail=1; }
+            grep -q "^native-code: 'arm64-v8a'$" "$RUNNER_TEMP/badging.txt" || { echo "::error::$apk: native code is not arm64-v8a only"; fail=1; }
+          done
+          grep -q "name='com.botwrecomp.android'" <(for a in dist/*standard*.apk; do "$BT/aapt2" dump badging "$a"; done) || { echo "::error::standard APK has not the expected package"; fail=1; }
+          grep -q "name='com.antutu.ABenchMark'" <(for a in dist/*antutu*.apk; do "$BT/aapt2" dump badging "$a"; done) || { echo "::error::AnTuTu APK has not the expected package"; fail=1; }
+          exit $fail
+
+      - name: Native symbols against the API 29 stubs
+        continue-on-error: ${{ inputs.strict_api_check == false }}
+        run: |
+          set -o pipefail
+          for apk in dist/*.apk; do
+            echo "::group::$apk"
+            bash android/tools/check_api_compat.sh -a 29 "$apk" 2>&1 | tee -a api29-symbols.txt
+            r=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            [ "$r" -eq 0 ] || exit "$r"
+          done
+
+      - name: Java API levels (lint NewApi)
+        continue-on-error: true
+        working-directory: android/botwrecompandroid
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" lintStandardRelease
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### BOTWRecompAndroid for Android 10 (API 29)"
+            echo ""
+            echo "Signing: ${SIGNING:-unknown}"
+            echo ""
+            echo "| APK | size | sha256 |"
+            echo "|---|---|---|"
+            for f in dist/*.apk; do
+              [ -f "$f" ] && echo "| $(basename "$f") | $(du -h "$f" | cut -f1) | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"
+            done
+            echo ""
+            echo "Native symbol check (API 29): $( [ -f api29-symbols.txt ] && grep -E '^check_api_compat: (OK|[0-9])' api29-symbols.txt | sort -u | head -3 | tr '\n' ' ' || echo 'not run')"
+            echo ""
+            echo "Lint NewApi: report in the artifact \"build-reports\" (app/build/reports/lint-results-standardRelease.html)."
+            echo ""
+            echo "None of this runs the game: the checks are static. Test on the phone; see docs/ANDROID10-COMPAT.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: BOTWRecompAndroid-apks
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            api29-symbols.txt
+            android/botwrecompandroid/app/build/reports/lint-results-*.html
+            android/botwrecompandroid/app/build/reports/lint-results-*.xml
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Publish a release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="android10-run${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" dist/*.apk --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "Android 10+ build ${GITHUB_RUN_NUMBER}" \
+            --notes "BOTWRecompAndroid built for Android 10 (API 29) and newer, arm64-v8a. Standard and AnTuTu packages. Signing: ${SIGNING:-unknown}. Untested on hardware by the person who made the port; see docs/ANDROID10-COMPAT.md."
+            
