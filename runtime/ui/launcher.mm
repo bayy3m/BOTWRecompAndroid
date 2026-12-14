@@ -616,7 +616,8 @@ static void android_call(const char *method) {  // a static method of the activi
     env->DeleteLocalRef(act);
 }
 
-// Android 11+: the access to all files (BOTWRecompAndroidActivity.allFilesAccess); asked at most once a second
+// Android 11+: the access to all files; Android 10: the storage permission (BOTWRecompAndroidActivity.allFilesAccess);
+// asked at most once a second. (The texts above stay as they are: they are the keys of the translations, i18n_*.inc.)
 static bool android_all_files(void) {
     static bool ok = true;
     static Uint64 next;

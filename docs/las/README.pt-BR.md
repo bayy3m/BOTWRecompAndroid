@@ -137,7 +137,7 @@ que nenhum dos dois drivers tem.
 
 ## Instalação
 
-Você precisa de um celular arm64 com Android 11 ou mais novo (testado num Snapdragon), dos seus próprios arquivos
+Você precisa de um celular arm64 com Android 10 ou mais novo (testado num Snapdragon; Android 10: veja ../ANDROID10-COMPAT.md), dos seus próprios arquivos
 extraídos da v1.0.0 (as pastas `exefs` e `romfs`) copiados em alguma pasta do celular e, para 60 fps numa GPU Adreno,
 de um pacote do driver Turnip (o `.zip` do adrenotools, o mesmo usado por outros emuladores).
 

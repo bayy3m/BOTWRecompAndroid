@@ -202,8 +202,9 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
 
 ## Instalando (beta)
 
-1. Baixe o APK em [Releases](https://github.com/mamcjr/BOTWRecompAndroid/releases) e instale (Android 11+, ARM64 e
-   Vulkan). Tenha a sua própria pasta extraída com `exefs` e `romfs`.
+1. Baixe o APK em [Releases](https://github.com/mamcjr/BOTWRecompAndroid/releases) e instale (Android 10+, ARM64 e
+   Vulkan; o Android 10 / API 29 é a adição mais nova e ainda não foi rodado num celular - o que foi verificado e o
+   que não foi está em [docs/ANDROID10-COMPAT.md](docs/ANDROID10-COMPAT.md)). Tenha a sua própria pasta extraída com `exefs` e `romfs`.
    Cada release também tem um APK `-antutu`: o mesmo app com o nome de pacote do AnTuTu (`com.antutu.ABenchMark`), já
    que alguns sistemas mantêm o clock da GPU mais alto para um benchmark (45 -> 60 fps num POCO X8 Pro com HyperOS,
    [#684](https://github.com/mamcjr/BOTWRecompAndroid/issues/684)). Ele é instalado como outro app, com arquivos do

@@ -192,8 +192,9 @@ icons read from your game files. The game's menus keep the classic buttons.
 
 ## Installing (beta)
 
-1. Download the APK from [Releases](https://github.com/mamcjr/BOTWRecompAndroid/releases) and install it (Android 11+,
-   ARM64 and Vulkan). You need your own extracted game folder containing `exefs` and `romfs`.
+1. Download the APK from [Releases](https://github.com/mamcjr/BOTWRecompAndroid/releases) and install it (Android 10+,
+   ARM64 and Vulkan; Android 10 / API 29 is the newest addition and has not been run on a phone yet - what was
+   checked and what was not is in [docs/ANDROID10-COMPAT.md](docs/ANDROID10-COMPAT.md)). You need your own extracted game folder containing `exefs` and `romfs`.
    Each release also has a `-antutu` APK: the same app under AnTuTu's package name (`com.antutu.ABenchMark`), since
    some systems keep a benchmark's GPU clocks higher (45 -> 60 fps on a POCO X8 Pro with HyperOS,
    [#684](https://github.com/mamcjr/BOTWRecompAndroid/issues/684)). It installs as a separate app, with its own game

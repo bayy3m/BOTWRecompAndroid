@@ -1,0 +1,4 @@
+# android/tools/check_api_compat.sh: symbols and libraries it should not complain about.
+# One per line: "symbol" (any library), "libname.so:symbol", or "NEEDED:libname.so"; # starts a comment.
+# Add one only after checking that Android 10 really has it (or that the code never needs it there) - an entry here
+# hides the very failure the check exists to find. Empty on purpose.

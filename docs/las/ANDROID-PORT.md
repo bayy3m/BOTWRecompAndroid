@@ -32,7 +32,7 @@ O que bloqueia ou é diferente no Android:
 ## Decisões de arquitetura (propostas)
 
 - **App:** projeto Gradle a partir do `android-project` do SDL3 (`SDLActivity`), runtime em `libmain.so` (NDK, clang),
-  ABI só `arm64-v8a`, `minSdk 30`, orientação paisagem. Linkar com `-Wl,-z,max-page-size=16384` (páginas de 16 KB,
+  ABI só `arm64-v8a`, `minSdk 29` (Android 10; era 30 - ver `docs/ANDROID10-COMPAT.md`), orientação paisagem. Linkar com `-Wl,-z,max-page-size=16384` (páginas de 16 KB,
   Android 15+). `PLAT_PAGE` já é 16K.
 - **Driver:** [libadrenotools](https://github.com/bylaws/libadrenotools) carrega um `libvulkan_freedreno.so`
   (Turnip) a partir da pasta do app, como fazem Skyline, Yuzu e derivados. Fallback: driver do sistema (Qualcomm).

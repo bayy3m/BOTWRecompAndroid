@@ -19,7 +19,11 @@ android {
 
     defaultConfig {
         applicationId = "com.botwrecomp.android"
-        minSdk = 30
+        // 29 = Android 10 (Black Shark 2 and the like). The native code is built against the API 29 stubs too (this
+        // module's CMake takes it from this value; the android/deps/*.sh scripts set API=29), so a libc / NDK function
+        // that Android 10 lacks is a build error or shows in android/tools/check_api_compat.sh (run by the GitHub
+        // workflow) rather than the app failing to load on the phone. See docs/ANDROID10-COMPAT.md.
+        minSdk = 29
         targetSdk = 36
         versionCode = 65
         versionName = "0.7.1-beta"
@@ -106,6 +110,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    // gradlew lintStandardRelease (.github/workflows/android-build.yml): only the API-level check - a call to an API newer
+    // than minSdk (29) that no Build.VERSION.SDK_INT test guards. The release build's own lintVital is not changed.
+    lint {
+        checkOnly += listOf("NewApi")
     }
 }
 

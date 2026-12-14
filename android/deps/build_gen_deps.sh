@@ -23,7 +23,7 @@ SDK=${ANDROID_HOME:-${LOCALAPPDATA:-$HOME}/Android/Sdk}
 SDK=${SDK//\\//}
 NDK=${ANDROID_NDK:-$SDK/ndk/30.0.16248370}
 CMAKE_DIR=$SDK/cmake/3.30.4/bin
-API=30
+API=29  # (the app's minSdk, Android 10: see build_deps.sh)
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=.exe; HOST=windows-x86_64 ;; Darwin) EXE=; HOST=darwin-x86_64 ;; *) EXE=; HOST=linux-x86_64 ;; esac
 CMAKE=$CMAKE_DIR/cmake$EXE
 ANDROID_CMAKE=(-G Ninja -DCMAKE_MAKE_PROGRAM="$CMAKE_DIR/ninja$EXE" -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake"

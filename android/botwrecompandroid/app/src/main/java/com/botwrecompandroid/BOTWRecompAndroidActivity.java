@@ -356,6 +356,10 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
             if (coopVoiceRoom != null) coopVoiceRoom.permissionResult();
             return;
         }
+        if (requestCode == REQ_STORAGE) {  // (Android 10: in-place game files / mods)
+            Log.i(TAG, "storage permission: " + (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED ? "granted" : "refused"));
+            return;
+        }
         super.onRequestPermissionsResult(requestCode, permissions, results);
     }
 
@@ -377,8 +381,10 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
                 watts = now * (float) mv / 1e9f;
             }
             PowerManager pm = getSystemService(PowerManager.class);
-            int thermal = pm != null ? pm.getCurrentThermalStatus() : -1;
-            float headroom = pm != null ? pm.getThermalHeadroom(10) : -1;
+            int thermal = pm != null ? pm.getCurrentThermalStatus() : -1;  // (API 29)
+            // getThermalHeadroom is API 30: on Android 10 the status above is all there is, and -1 says "unknown" (before,
+            // its NoSuchMethodError ended this method each second and the native side got no battery or thermal state)
+            float headroom = pm != null && android.os.Build.VERSION.SDK_INT >= 30 ? pm.getThermalHeadroom(10) : -1;
             nativeDeviceStats(temp, pct, watts, thermal, Float.isNaN(headroom) ? -1 : headroom, plugged);
         } catch (Throwable t) {  // (also before libmain is loaded: UnsatisfiedLinkError)
             Log.w(TAG, "device stats: " + t);
@@ -465,15 +471,50 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
         });
     }
 
-    // The access to all files (Android 11+), what reads game files used in place (runtime/ui/launcher.mm): HyperOS can
-    // take it back after an update (#712)
+    // What reads game files used in place (runtime/ui/launcher.mm), by path:
+    // - Android 11+: the access to all files (MANAGE_EXTERNAL_STORAGE); HyperOS can take it back after an update (#712);
+    // - Android 10 (API 29): scoped storage has no such access - another folder is read by path only with the storage
+    //   permission (READ_EXTERNAL_STORAGE) and the manifest's requestLegacyExternalStorage. (Before, this said true below
+    //   API 30 whatever the permission was: the in-place setup then failed on the first file it opened.)
     public static boolean allFilesAccess() {
-        return android.os.Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager();
+        if (android.os.Build.VERSION.SDK_INT >= 30) return android.os.Environment.isExternalStorageManager();
+        BOTWRecompAndroidActivity a = self;
+        return a == null || a.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
-    // Android's page for it, the app's own where the system has one
+    // Android 10: the storage permission's dialog. The dialog no longer shows after "Don't ask again" - the app's own
+    // settings page then, where it is turned on by hand. (REQ_STORAGE's result: onRequestPermissionsResult; the start
+    // screen asks allFilesAccess again every second, and the pickers ask the player to choose the folder again.)
+    private static final int REQ_STORAGE = 0x4c4f;
+
+    private static void requestStorageAccess() {
+        final BOTWRecompAndroidActivity a = self;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            try {
+                final String permission = android.Manifest.permission.READ_EXTERNAL_STORAGE;
+                if (a.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+                android.content.SharedPreferences prefs = a.getSharedPreferences("storage_access", MODE_PRIVATE);
+                if (prefs.getBoolean("asked", false) && !a.shouldShowRequestPermissionRationale(permission)) {
+                    a.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + a.getPackageName())));
+                    return;
+                }
+                prefs.edit().putBoolean("asked", true).apply();
+                a.requestPermissions(new String[]{permission}, REQ_STORAGE);
+            } catch (Throwable t) {
+                Log.e(TAG, "storage permission: " + t);
+            }
+        });
+    }
+
+    // Android's page for it, the app's own where the system has one (Android 10: requestStorageAccess)
     public static void openAllFilesAccess() {
-        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            requestStorageAccess();
+            return;
+        }
         self.runOnUiThread(() -> {
             try {
                 self.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -502,6 +543,12 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
                 }
             });
             nativeImportDetail("Allow BOTWRecompAndroid to access all files (the page Android just opened), then choose the folder again");
+            nativeImportDone(5);
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT < 30 && !allFilesAccess()) {  // (Android 10: the storage permission)
+            requestStorageAccess();
+            nativeImportDetail("Allow BOTWRecompAndroid to access the phone's storage (the dialog Android just showed; its settings page if it did not), then choose the folder again");
             nativeImportDone(5);
             return;
         }
@@ -1655,11 +1702,13 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
     // The fastest refresh the screen offers at its current resolution (vulkan/device.c, Frame rate 40 / 45): SDL knows
     // only the current mode, and HyperOS keeps a game at 60 Hz on a 120 Hz screen until the window asks for more. 0:
     // unknown.
+    @SuppressWarnings("deprecation")
     public static float maxRefreshRate() {
         BOTWRecompAndroidActivity a = self;
         if (a == null) return 0;
         try {
-            android.view.Display d = a.getDisplay();
+            // (Context.getDisplay is API 30; the window manager's default display is the same screen on Android 10)
+            android.view.Display d = android.os.Build.VERSION.SDK_INT >= 30 ? a.getDisplay() : a.getWindowManager().getDefaultDisplay();
             if (d == null) return 0;
             android.view.Display.Mode cur = d.getMode();
             float best = 0;
@@ -1880,6 +1929,9 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
             "user stopped", "dependency died", "other", "freezer", "package state change", "package updated"};
 
     private String lastExit() {
+        // ApplicationExitInfo is API 30. On Android 10 the call below threw NoSuchMethodError - an Error, which the
+        // catch (Exception) let through: onCreate died at launch. No such record there: "" (unknown).
+        if (android.os.Build.VERSION.SDK_INT < 30) return "";
         try {
             android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
             List<android.app.ApplicationExitInfo> l = am.getHistoricalProcessExitReasons(getPackageName(), 0, 1);
@@ -1889,7 +1941,7 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
             return String.format(java.util.Locale.ROOT, "%s (reason %d, status %d) at %tF %<tT, pss %d MB, rss %d MB: %s",
                     r >= 0 && r < EXIT_REASONS.length ? EXIT_REASONS[r] : "?", r, e.getStatus(), e.getTimestamp(),
                     e.getPss() / 1024, e.getRss() / 1024, e.getDescription());
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return "";
         }
     }
@@ -2041,6 +2093,11 @@ public class BOTWRecompAndroidActivity extends SDLActivity {
             self.runOnUiThread(() -> self.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:" + self.getPackageName()))));
             nativeModImportDone("0|Allow BOTWRecompAndroid to access all files (the page Android just opened), then import the mod again.");
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT < 30 && !allFilesAccess()) {  // (Android 10: the storage permission)
+            requestStorageAccess();
+            nativeModImportDone("0|Allow BOTWRecompAndroid to access the phone's storage (the dialog Android just showed; its settings page if it did not), then import the mod again.");
             return;
         }
         importMod(dir);

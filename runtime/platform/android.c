@@ -1140,7 +1140,7 @@ void plat_device_stats(PlatDeviceStats *out) {
 // ---- ADPF (Android Dynamic Performance Framework, API 33+): the presenting thread's work per frame against its
 // target. Android's governor otherwise keeps a thread that works ~65% of each 60 fps frame on a middling clock (or
 // core), and a frame with more of the game's work than usual (2-3x in places) overran: the overworld fell back to its
-// 30 fps mode. Loaded at run time (minSdk 30). LARECOMP_NO_ADPF=1: off.
+// 30 fps mode. Loaded at run time (API 33; minSdk 29: without it the hints stay off). LARECOMP_NO_ADPF=1: off.
 typedef struct APerformanceHintManager APerformanceHintManager;
 typedef struct APerformanceHintSession APerformanceHintSession;
 

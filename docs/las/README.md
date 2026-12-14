@@ -130,7 +130,7 @@ neither driver has.
 
 ## Installing
 
-You need an arm64 phone with Android 11 or newer (tested on a Snapdragon), your own extracted v1.0.0 game files (the
+You need an arm64 phone with Android 10 or newer (tested on a Snapdragon; Android 10: see ../ANDROID10-COMPAT.md), your own extracted v1.0.0 game files (the
 folders `exefs` and `romfs`) copied somewhere on the phone, and, for 60 fps on an Adreno GPU, a Turnip driver package
 (the adrenotools `.zip`, as used by other emulators).
 

@@ -26,7 +26,7 @@ rm -rf "$W" && mkdir -p "$W/src" && tar -xzf "$SRC" -C "$W/src" --strip-componen
 # __int128 - aarch64 has it, and int128.h's fallback then clashes with the compiler's own type)
 sed -i 's/^int128=no$/int128=yes/' "$W/src/qemu/configure"
 cmake -S "$W/src" -B "$W/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384 \
     -DUNICORN_ARCH=aarch64 -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF -DBUILD_SHARED_LIBS=ON
 cmake --build "$W/build"
