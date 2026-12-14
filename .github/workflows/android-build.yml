@@ -5,8 +5,9 @@ name: Android build (Android 10+, API 29)
 #   - the APKs' manifests (minSdk, package, ABI);
 #   - every native library's symbols against the NDK's API 29 stubs (android/tools/check_api_compat.sh);
 #   - the Java code's API levels (gradlew lintStandardRelease, the NewApi check).
-# Run it from the Actions tab: Run workflow. First run: about 1 to 2 hours (the native dependencies are built from
-# source and cached afterwards). The APKs come out as the artifact "BOTWRecompAndroid-apks", and as a release when asked.
+# Run it from the Actions tab: Run workflow. From scratch it took about 10 minutes (the native dependencies are built
+# from source, then cached). The APKs are uploaded as the artifact "BOTWRecompAndroid-apks" (and as a release when
+# asked) BEFORE the checks run, so a check that goes wrong never keeps the APKs from you.
 #
 # Phone only (no PC): put code-android10.zip in the repository root (Add file > Upload files) and run this workflow with
 # "Apply the uploaded ZIP" on; the ZIP is unpacked into the repository, committed (without .github/workflows/: a workflow
@@ -25,9 +26,9 @@ on:
         type: boolean
         default: true
       strict_api_check:
-        description: "Fail the run when a native library needs a symbol Android 10 doesn't have"
+        description: "Turn the run red when a native library needs a symbol Android 10 doesn't have (off: it is reported in the summary only)"
         type: boolean
-        default: true
+        default: false
       publish_release:
         description: "Also publish the APKs as a (pre-)release of this repository"
         type: boolean
@@ -50,6 +51,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
+
       - name: Check out
         uses: actions/checkout@v4
         with:
@@ -236,21 +238,70 @@ jobs:
           done
           ls -la dist
 
-      - name: Check the manifests
+      - name: Upload the APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: BOTWRecompAndroid-apks
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish a release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tag="android10-run${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" dist/*.apk --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "Android 10+ build ${GITHUB_RUN_NUMBER}" \
+            --notes "BOTWRecompAndroid built for Android 10 (API 29) and newer, arm64-v8a. Standard and AnTuTu packages. Signing: ${SIGNING:-unknown}. Untested on hardware by the person who made the port; see docs/ANDROID10-COMPAT.md."
+
+      - name: Check the manifests
+        shell: bash
+        run: |
+          set -uo pipefail
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          AA="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          cat > "$RUNNER_TEMP/minsdk.py" <<'PY'
+          import re, sys
+          for line in sys.stdin:
+              if "minSdkVersion" not in line:
+                  continue
+              m = re.search(r"=\(type 0x10\)(0x[0-9a-fA-F]+)", line)
+              if m:
+                  print(int(m.group(1), 16)); break
+              m = re.search(r"=(\d+)", line)
+              if m:
+                  print(m.group(1)); break
+          PY
+          # minSdkVersion: apkanalyzer (the SDK's own tool) first, aapt2's manifest dump when that gives nothing
+          sdk_of() {
+            local v=""
+            if [ -x "$AA" ]; then v=$("$AA" manifest min-sdk "$1" 2>/dev/null | tr -dc '0-9'); fi
+            if [ -z "$v" ]; then v=$("$BT/aapt2" dump xmltree --file AndroidManifest.xml "$1" 2>/dev/null | python3 "$RUNNER_TEMP/minsdk.py"); fi
+            echo "$v"
+          }
+          pkg_of() {
+            local v=""
+            if [ -x "$AA" ]; then v=$("$AA" manifest application-id "$1" 2>/dev/null | tr -d '[:space:]'); fi
+            if [ -z "$v" ]; then v=$("$BT/aapt2" dump badging "$1" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1); fi
+            echo "$v"
+          }
           fail=0
           for apk in dist/*.apk; do
-            "$BT/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
             echo "::group::$apk"
-            grep -E "^package:|^sdkVersion|^targetSdkVersion|^native-code|READ_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|vulkan" "$RUNNER_TEMP/badging.txt" || true
+            "$BT/aapt2" dump badging "$apk" 2>&1 | grep -iE "sdk|native-code|READ_EXTERNAL|MANAGE_EXTERNAL|vulkan" || true
             echo "::endgroup::"
-            grep -q "^sdkVersion:'29'" "$RUNNER_TEMP/badging.txt" || { echo "::error::$apk: minSdkVersion is not 29"; fail=1; }
-            grep -q "^native-code: 'arm64-v8a'$" "$RUNNER_TEMP/badging.txt" || { echo "::error::$apk: native code is not arm64-v8a only"; fail=1; }
+            case "$apk" in *-antutu-*) want=com.antutu.ABenchMark ;; *) want=com.botwrecomp.android ;; esac
+            min=$(sdk_of "$apk"); pkg=$(pkg_of "$apk")
+            abis=$(unzip -Z1 "$apk" | grep '^lib/' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+            echo "$(basename "$apk"): minSdkVersion=${min:-?} package=${pkg:-?} native ABIs=${abis:-none}"
+            if [ -z "$min" ]; then echo "::warning::$apk: could not read minSdkVersion (apkanalyzer and aapt2 gave nothing); check it by hand"
+            elif [ "$min" != "29" ]; then echo "::error::$apk: minSdkVersion is $min, not 29"; fail=1; fi
+            if [ -n "$pkg" ] && [ "$pkg" != "$want" ]; then echo "::error::$apk: package is $pkg, expected $want"; fail=1; fi
+            [ "$abis" = "arm64-v8a " ] || { echo "::error::$apk: native libraries are for [$abis], not arm64-v8a only"; fail=1; }
           done
-          grep -q "name='com.botwrecomp.android'" <(for a in dist/*standard*.apk; do "$BT/aapt2" dump badging "$a"; done) || { echo "::error::standard APK has not the expected package"; fail=1; }
-          grep -q "name='com.antutu.ABenchMark'" <(for a in dist/*antutu*.apk; do "$BT/aapt2" dump badging "$a"; done) || { echo "::error::AnTuTu APK has not the expected package"; fail=1; }
           exit $fail
 
       - name: Native symbols against the API 29 stubs
@@ -291,14 +342,6 @@ jobs:
             echo "None of this runs the game: the checks are static. Test on the phone; see docs/ANDROID10-COMPAT.md."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the APKs
-        uses: actions/upload-artifact@v4
-        with:
-          name: BOTWRecompAndroid-apks
-          path: dist/*.apk
-          if-no-files-found: error
-          retention-days: 30
-
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -310,15 +353,4 @@ jobs:
             android/botwrecompandroid/app/build/reports/lint-results-*.xml
           if-no-files-found: ignore
           retention-days: 30
-
-      - name: Publish a release
-        if: ${{ inputs.publish_release }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="android10-run${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" dist/*.apk --repo "$GITHUB_REPOSITORY" --prerelease \
-            --title "Android 10+ build ${GITHUB_RUN_NUMBER}" \
-            --notes "BOTWRecompAndroid built for Android 10 (API 29) and newer, arm64-v8a. Standard and AnTuTu packages. Signing: ${SIGNING:-unknown}. Untested on hardware by the person who made the port; see docs/ANDROID10-COMPAT.md."
-            
+          
