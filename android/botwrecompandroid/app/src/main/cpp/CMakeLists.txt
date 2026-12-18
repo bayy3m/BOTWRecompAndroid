@@ -22,6 +22,10 @@ add_subdirectory(${R}/third_party/libadrenotools ${CMAKE_BINARY_DIR}/adrenotools
 # (android/common/adreno_binder_compat.c; -z global so the driver's libraries find it)
 target_sources(hook_impl PRIVATE ${R}/android/common/adreno_binder_compat.c)
 target_link_options(hook_impl PRIVATE -z global)
+# (global means the names it exports are what the driver's namespace binds to: three of linkernsbypass's variables are named like
+# libdl's functions, and Android 10's Vulkan loader calls one of them - android/common/hook_impl.map hides those three)
+target_link_options(hook_impl PRIVATE -Wl,--version-script=${R}/android/common/hook_impl.map)
+set_property(TARGET hook_impl APPEND PROPERTY LINK_DEPENDS ${R}/android/common/hook_impl.map)
 
 add_library(SDL3 SHARED IMPORTED)
 set_target_properties(SDL3 PROPERTIES IMPORTED_LOCATION ${DEPS}/lib/libSDL3.so)

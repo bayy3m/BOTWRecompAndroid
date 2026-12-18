@@ -1,0 +1,15 @@
+/* libhook_impl.so (adrenotools' hooks, linked -z global: CMakeLists.txt) - what it exports is what every library in the Vulkan
+ * driver's linker namespace binds to by name. Everything stays exported except these three: linkernsbypass, linked into it
+ * statically, keeps its state in function-pointer VARIABLES named like libdl's FUNCTIONS. Android 10's Vulkan loader (the copy
+ * adrenotools makes of /system/lib64/libvulkan.so) calls the function android_get_exported_namespace; the name bound to the
+ * variable in this library and the call jumped to its address (.bss, not executable): SIGSEGV code 2, pc == fault address
+ * (Black Shark 2, Android 10; docs/ANDROID10-COMPAT.md section 10). Hidden here, the library's own uses are resolved inside it
+ * and the loader's call finds libdl's function. */
+{
+  global:
+    *;
+  local:
+    android_get_exported_namespace;
+    android_link_namespaces;
+    android_link_namespaces_all_libs;
+};

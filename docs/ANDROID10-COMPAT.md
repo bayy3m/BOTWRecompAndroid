@@ -244,30 +244,53 @@ milidetik yang sama `SIGSEGV code 2 (no access)` dengan `host pc == alamat yang 
 - Di log ada tepat satu penolakan SELinux untuk aplikasi, `{ execstack }`, 4 ms dan 11 ms sebelum baris "loaded". Tidak ada library
   APK atau driver yang meminta exec-stack, jadi asalnya belum diketahui.
 
-**Hipotesis yang saya ajukan lalu gugur oleh bukti (dicatat agar tidak diulang):** (1) driver memanggil `android_get_exported_namespace`
-lewat impor atau `dlsym`: tidak ada impor maupun string di driver; (2) variabel itu berisi alamatnya sendiri: tidak, lihat
-`dlsym` di atas. Karena itu perbaikan "sembunyikan tiga variabel dengan version script" **tidak didukung bukti** sebagai penyebab
-crash ini dan **tidak diterapkan**. (Di model host, simbol bertabrakan memang menghasilkan sidik jari crash yang sama; itu
-membuktikan mekanismenya mungkin, bukan bahwa itu yang terjadi di sini.)
+**Hasil diagnostik dari perangkat (log-6, empat crash, semuanya identik sampai ke offset):**
+- `pc` = `libhook_impl.so` `+0x21320`, simbol `android_get_exported_namespace+0`, di halaman **`rw-p`** (data, tidak executable).
+- `lr` = **`/memfd:/system/lib64/libvulkan.so (deleted)` `+0x18804`**, di halaman `--xp`. Pemanggilnya adalah **loader Vulkan milik sistem
+  Android**: adrenotools memuat salinannya (lewat `memfd`) ke namespace khusus.
+- Mekanisme: loader Vulkan Android 10 memanggil **fungsi** `android_get_exported_namespace`; di namespace itu nama tersebut terikat ke
+  **variabel** `libhook_impl.so` (global karena `-z global`), sehingga lompatan mendarat di `.bss`: `SEGV_ACCERR`, `pc == si_addr`.
+  Model host mereproduksi sidik jari yang sama persis (bagian ini, uji di host, glibc). Bahwa loader itu mengimpor nama tersebut
+  (bukan memperolehnya dengan cara lain) disimpulkan dari `lr` dan `pc`, belum dari membaca `libvulkan.so` perangkat.
+- Mengapa tampak khusus Android 10: hook adrenotools mencegat `android_dlopen_ext` dan `android_load_sphal_library` (`libmain_hook.so`),
+  yang dipakai loader versi baru; loader Android 10 memakai fungsi privat lain yang kebetulan bertabrakan dengan variabel itu.
+  Itu penjelasan yang konsisten dengan bukti, bukan sesuatu yang saya verifikasi di Android lain.
 
-**Belum diketahui:** library pemilik `pc` dan `lr`, dan izin halamannya. Untuk itu `runtime/platform/android.c` kini, pada
-SIGSEGV/SIGBUS, mencetak baris `*** where:` untuk `pc`, `lr`, dan alamat akses: nama file library, basis, offset, simbol (dari
-`dladdr`), lalu baris `/proc/self/maps` yang memuat alamat-alamat itu (ditandai `*`) beserta library adrenotools/driver. Murni
-diagnostik: perilaku handler tidak berubah. Cara membaca: baris `*` untuk `pc` dengan `rw-p` di `libhook_impl.so` berarti CPU
-dikirim ke data; `r-xp` berarti halaman bisa dieksekusi dan penyebabnya lain; `lr` menunjukkan siapa pemanggilnya.
+**Dugaan yang gugur (dicatat agar tidak diulang):**
+1. Driver Turnip memanggil `android_get_exported_namespace`: salah; driver tidak mengimpor maupun menyimpan string itu. Pemanggilnya
+   loader Vulkan sistem.
+2. Variabel itu berisi alamatnya sendiri: salah; ia diisi dari `dlsym` pada `libdl_android.so` dengan nama `__loader_...`.
+3. Penolakan SELinux `execstack` di log-5 terkait crash: **tidak**; log-6 tidak memuatnya sama sekali (0 kali), crash tetap identik.
+4. Format relokasi (`DT_ANDROID_RELR`) atau exec-stack pada library: tidak; semua library memakai RELR dan `libmain.so` termuat normal.
+
+**Perbaikan yang diterapkan** (`android/common/hook_impl.map`, dipasang di `CMakeLists.txt` setelah `-z global`): version script yang
+menyembunyikan hanya `android_get_exported_namespace`, `android_link_namespaces`, `android_link_namespaces_all_libs` dari tabel simbol
+dinamis `libhook_impl.so`. Selebihnya tetap diekspor (`global: *`): shim Binder (`AIBinder_Class_setTransactionCodeToFunctionNameMap`),
+fungsi `hook_*`, `init_hook_param`. Pemakaian internal ketiga variabel itu terselesaikan di dalam library; tidak ada library lain di
+APK yang mengimpornya (diperiksa). Tidak mengubah apa pun untuk library yang tidak memakai nama-nama itu, jadi tidak memengaruhi
+Android yang lebih baru kecuali bila di sana pun ada panggilan yang jatuh ke variabel itu.
+Diuji di host: script ter-link dan menyembunyikan tepat tiga simbol, fungsi tetap diekspor. **Belum diuji dengan lld NDK dan belum
+dijalankan di perangkat.** Cara memeriksa APK baru: `readelf --dyn-syms lib/arm64-v8a/libhook_impl.so | grep android_get_exported_namespace`
+harus kosong.
+
+**Yang bisa muncul sesudahnya (tidak diketahui):** setelah panggilan itu berhasil, loader Vulkan berlanjut ke langkah berikutnya (memuat
+driver lewat hook, `vkCreateInstance`, dll.), dan di sana bisa ada hambatan lain di Android 10. Bila `dlopen` salinan loader gagal,
+aplikasi sudah punya jalur mundur ke driver sistem (`FAILED, using the system driver`).
+
+**Diagnostik tetap dipertahankan:** `runtime/platform/android.c` (`describe_addr`, `describe_maps`, dipanggil dari `crash_handler`)
+mencetak `*** where:` untuk `pc`, `lr`, dan alamat akses pada SIGSEGV/SIGBUS. Murni diagnostik; tidak mengubah perilaku handler.
 
 ## 9. Daftar berkas yang berubah
 
 Diubah: `android/botwrecompandroid/app/build.gradle.kts`, `.../src/main/AndroidManifest.xml`,
 `.../java/com/botwrecompandroid/BOTWRecompAndroidActivity.java`, `android/deps/build_deps.sh`, `build_ffmpeg.sh`,
 `build_gen_deps.sh`, `build_unicorn.sh`, `android/build_gamelib.sh`, `runtime/ui/launcher.mm` (komentar),
-`runtime/platform/android.c` (komentar; diagnostik crash, bagian 10), `README.md`, `README.pt-BR.md`, `docs/las/README.md`, `docs/las/README.pt-BR.md`,
+`runtime/platform/android.c` (komentar; diagnostik crash, bagian 10), `android/botwrecompandroid/app/src/main/cpp/CMakeLists.txt` (bagian 10), `README.md`, `README.pt-BR.md`, `docs/las/README.md`, `docs/las/README.pt-BR.md`,
 `docs/las/ANDROID-PORT.md`.
 
 Ditambah: `.github/workflows/android-build.yml`, `android/tools/check_api_compat.sh`,
-`android/tools/api_compat_allow.txt`, `docs/ANDROID10-COMPAT.md` (berkas ini).
+`android/tools/api_compat_allow.txt`, `android/common/hook_impl.map` (bagian 10), `docs/ANDROID10-COMPAT.md` (berkas ini).
 
 Tidak diubah (disengaja): grafis, audio, input, save, native rendering/recompilation, pengaturan performa, `productFlavors`,
 `android/probe`, tabel terjemahan.
 
-Berkas diagnostik tambahan (bagian 10): `runtime/platform/android.c` (fungsi `describe_addr`, `describe_maps`, dipanggil dari `crash_handler`).
