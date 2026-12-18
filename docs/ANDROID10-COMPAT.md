@@ -9,13 +9,13 @@ Target: Black Shark 2 (Snapdragon 855+, Adreno 640, arm64-v8a, Android 10, API 2
 | Audit statis seluruh sumber (Java, C/C++/Obj-C++, Gradle, CMake, skrip build, manifest) | **Selesai** (rincian di bagian 2) |
 | Perubahan kode, manifest, skrip build, workflow GitHub Actions | **Selesai** |
 | Pengujian logika alat bantu baru (pemeriksa simbol, langkah "apply ZIP") di mesin saya | **Lulus** (bagian 6) |
-| **Build APK** | **Belum dijalankan oleh saya.** Sandbox saya tidak punya NDK, Android SDK, Gradle, atau internet. Build pertama terjadi di GitHub Actions. |
+| **Build APK** | **Berhasil di GitHub Actions** (run pertama, dari nol): dependensi native, `libmain.so` (`--target=aarch64-none-linux-android29`), dan kedua APK (±99 MB) selesai tanpa galat kompilasi/linker. Saya sendiri tidak bisa menjalankan build di sandbox saya (tanpa NDK/Gradle/internet); buktinya dari log run Anda. |
 | **Menjalankan di perangkat** (instal, grafis, audio, input, save, loading) | **Belum diuji oleh siapa pun.** Saya tidak punya Black Shark 2. |
 
-Karena itu laporan ini **tidak** menyatakan aplikasi "kompatibel dengan Android 10". Yang bisa dinyatakan:
-semua penyebab yang bisa ditemukan secara statis (instal diblokir, crash saat dibuka, fitur yang diam-diam mati,
-akses penyimpanan) sudah diperbaiki, dan workflow CI menambah pemeriksaan otomatis atas simbol native dan API Java
-yang hasilnya baru diketahui setelah dijalankan. Bagian 7 mencantumkan keterbatasan yang tidak bisa diselesaikan
+Build yang berhasil **bukan** bukti bahwa aplikasi berjalan di Android 10, jadi laporan ini tidak menyatakan aplikasi
+"kompatibel dengan Android 10". Yang bisa dinyatakan: semua penyebab yang bisa ditemukan secara statis (instal diblokir,
+crash saat dibuka, fitur yang diam-diam mati, akses penyimpanan) sudah diperbaiki, APK berhasil dibangun, dan workflow CI
+menambah pemeriksaan otomatis atas simbol native dan API Java (hasilnya dilaporkan di ringkasan run). Bagian 7 mencantumkan keterbatasan yang tidak bisa diselesaikan
 lewat kode.
 
 ## 2. Cakupan audit
@@ -93,12 +93,16 @@ Catatan fakta tentang repositori:
 6. pemeriksaan manifest, simbol API 29, dan lint `NewApi`;
 7. artefak `BOTWRecompAndroid-apks` (dan opsional rilis pra-rilis), laporan di artefak `build-reports`.
 
-Input run: `apply_zip` (default aktif), `strict_api_check` (default aktif: run gagal bila ada simbol yang tidak ada
-di API 29), `publish_release` (default mati).
+Urutan penting: **APK diunggah (dan dirilis bila diminta) segera setelah dikumpulkan, sebelum pemeriksaan apa pun**, supaya
+pemeriksaan yang bermasalah tidak pernah menahan APK. Pemeriksaan manifest membaca minSdk lewat `apkanalyzer` (cadangan:
+`aapt2 dump xmltree`); bila formatnya tidak terbaca hasilnya peringatan, bukan kegagalan.
 
-Asumsi yang **belum terverifikasi** (tanpa internet di sandbox): paket `cmake;3.30.4` dan `ndk;30.0.16248370` ada di
-`sdkmanager`; `rsync`/`tar`/`gh`/`unzip` ada di `ubuntu-24.04` (`rsync` sengaja tidak dipakai); versi aksi `@v4` masih
-didukung. Bila satu langkah gagal, pesan galatnya menyebut penyebabnya.
+Input run: `apply_zip` (default aktif; tanpa ZIP di root repo langkahnya tidak melakukan apa-apa), `strict_api_check`
+(default **mati**: temuan simbol dilaporkan di ringkasan; nyalakan agar run menjadi merah), `publish_release` (default mati).
+
+Terbukti di run pertama: `cmake;3.30.4` dan NDK `30.0.16248370` tersedia, `third_party/libadrenotools` terisi (commit
+`8fae8ce`), langkah "apply ZIP" meng-commit dan mendorong ke fork, aksi `@v4` berjalan. Belum terbukti: langkah simbol
+API 29 dan lint `NewApi` (run pertama berhenti sebelum keduanya; lihat bagian 6).
 
 ## 6. Yang saya jalankan dan hasilnya
 
@@ -111,9 +115,27 @@ didukung. Bila satu langkah gagal, pesan galatnya menyebut penyebabnya.
 | `check_api_compat.sh` dengan library buatan di host (`nm`/`readelf` GNU): lulus, simbol hilang, simbol weak, `NEEDED` hilang, allowlist (termasuk allowlist salah-nama yang tidak boleh menyembunyikan galat), input APK/folder/berkas, stub tidak ada, allowlist bawaan | 9 skenario sesuai harapan. **Belum diuji dengan `llvm-nm` NDK** |
 | Langkah "apply ZIP" dengan repo git lokal: ZIP di root, ZIP berpembungkus folder, ZIP keliru (harus gagal), tanpa ZIP, push ditolak (harus hanya peringatan) | 5 skenario sesuai harapan; `.github/workflows/` tidak tertimpa |
 | Kecocokan format `keystore.properties` dengan yang dibaca `build.gradle.kts` | cocok |
+| Langkah "Check the manifests" versi kedua dengan `apkanalyzer`/`aapt2` tiruan: minSdk benar/salah, format desimal dan heksa, tak terbaca (harus hanya peringatan), ABI ekstra, paket salah | 7 skenario sesuai harapan (satu skenario awal salah spesifikasi di harness saya; hasil program benar) |
 | Semua berkas yang dirujuk Gradle/CMake ada di ZIP | ada |
 
-**Tidak dijalankan** (tidak mungkin di sandbox): kompilasi Java/native, Gradle, lint, build dependensi, dan apa pun di perangkat.
+**Tidak dijalankan di sandbox saya** (tidak mungkin): kompilasi Java/native, Gradle, lint, build dependensi, dan apa pun
+di perangkat. Kompilasi dan Gradle dibuktikan oleh run GitHub Actions; apa pun di perangkat belum.
+
+### Run GitHub Actions pertama (log dari pengguna)
+
+- **Berhasil:** checkout, apply ZIP (commit + push ke fork), libadrenotools, JDK/SDK/NDK/CMake, dependensi native dari nol
+  (Opus, SDL3, shaderc, FFmpeg, Python, Zig, ...; ±6 menit), `gradlew assembleRelease` (`BUILD SUCCESSFUL in 2m 39s`),
+  kedua APK terkumpul (±99 MB masing-masing), manifest memuat `READ_EXTERNAL_STORAGE maxSdkVersion=29`, Vulkan
+  `not-required`, dan hanya `arm64-v8a`. Seluruh job ±10 menit (perkiraan awal saya "1–2 jam" terlalu pesimis).
+  Tidak ada baris `undefined symbol` atau galat linker di log.
+- **Gagal, dan itu kesalahan saya, bukan APK:** langkah "Check the manifests" versi pertama mencari baris `sdkVersion:'29'`
+  di keluaran `aapt2 dump badging`, format yang saya asumsikan tanpa pernah melihatnya. Baris itu tidak muncul, jadi
+  langkah gagal, dan karena unggah APK saat itu berada **setelahnya**, APK yang sudah jadi tidak terunggah. Perbaikan:
+  unggah dipindah ke sebelum pemeriksaan, pembacaan minSdk memakai `apkanalyzer`, dan format yang tak terbaca hanya
+  jadi peringatan.
+- Tidak diketahui: langkah simbol API 29 dan lint `NewApi` belum sempat berjalan. Log tidak menunjukkan peringatan
+  "unguarded availability" dari kompiler, tetapi AGP memang tidak mencetak keluaran kompilasi native secara default,
+  jadi itu bukan bukti.
 
 ## 7. Keterbatasan dan risiko terbuka (tidak bisa diselesaikan lewat kode)
 
@@ -160,7 +182,7 @@ berkas. Jalur di bawah dibuat agar cukup dari HP.
 5. **Actions → "Android build (Android 10+, API 29)" → Run workflow**. Biarkan *Apply the uploaded ZIP* aktif. Langkah itu
    mengekstrak ZIP ke repo, meng-commit (tanpa `.github/workflows/`), lalu membangun. ZIP-nya tetap tersimpan di
    riwayat git (ukuran repo bertambah ±23 MB).
-6. Build pertama ±1–2 jam (dependensi dibangun dari sumber); berikutnya jauh lebih cepat berkat cache.
+6. Build dari nol sekitar 10 menit pada run pertama Anda; dependensi native sudah di-cache untuk run berikutnya.
 7. Selesai → buka run → **Artifacts → `BOTWRecompAndroid-apks`** (zip berisi
    `BOTWRecompAndroid-standard-android10.apk` dan `BOTWRecompAndroid-antutu-android10.apk`) → ekstrak → pasang
    (izinkan "pasang dari sumber ini"). Atau aktifkan input *publish_release* agar APK langsung ada di tab Releases.
@@ -187,20 +209,59 @@ data aplikasi, termasuk salinan data game**. Untuk kunci tetap, buat keystore se
 
 | Langkah | Arti |
 |---|---|
-| Apply the uploaded ZIP | ZIP bukan repo ini, atau tidak ada `android/botwrecompandroid/app/build.gradle.kts` di dalamnya |
+| Apply the uploaded ZIP | ZIP bukan repo ini, atau tidak ada `android/botwrecompandroid/app/build.gradle.kts` di dalamnya (tanpa ZIP di root repo, langkah ini dilewati dan repo dibangun apa adanya) |
 | libadrenotools | gagal clone; periksa koneksi/URL, atau submodule fork rusak |
 | Android SDK, NDK and CMake | `sdkmanager` tidak punya `cmake;3.30.4`/NDK; log mencetak daftar yang tersedia |
 | Native dependencies / FFmpeg / game code builder | log skrip `android/deps/*.sh` (unduh sumber, checksum, kompilasi) |
 | Build both APKs | galat Gradle/CMake; cari baris `error:` pertama |
-| Native symbols against the API 29 stubs | ada library yang butuh simbol yang tidak ada di Android 10: nama simbol dan library tercetak; itu temuan nyata |
+| Native symbols against the API 29 stubs | ada library yang butuh simbol yang tidak ada di API 29: nama simbol dan library tercetak. Bisa temuan nyata, atau simbol yang diselesaikan di luar stub NDK (mis. library hook adrenotools); periksa namanya sebelum menambah allowlist. Run hanya menjadi merah bila `strict_api_check` dinyalakan |
+| Check the manifests | minSdk bukan 29, paket salah, atau ABI selain arm64-v8a; minSdk yang tidak terbaca hanya peringatan. APK sudah terunggah sebelum langkah ini |
 | Java API levels (lint NewApi) | tidak menggagalkan run; lihat artefak `build-reports` |
+
+## 10. SIGSEGV tepat setelah driver Turnip dimuat (log perangkat, Black Shark 2, Android 10)
+
+Gejala (log pengguna, dua percobaan identik): `[vk] driver .../libvulkan_freedreno.so: loaded through adrenotools`, lalu pada
+milidetik yang sama `SIGSEGV code 2 (no access)` dengan `host pc == alamat yang diakses`, dinamai `android_get_exported_namespace+0`.
+
+**Terbukti (log + source + ELF dari APK dan zip driver):**
+- `adrenotools_open_libvulkan()` berhasil kembali (`android_driver.c:59-61`). Sesudahnya kode hanya menjalankan `dlsym` dan
+  `driver_has_gpu()` (`vkCreateInstance`, `vkEnumeratePhysicalDevices`) di thread yang sama (`android_driver.c:62-63`).
+- `pc == si_addr` dengan `SEGV_ACCERR` berarti CPU menjalankan instruksi di halaman yang tidak executable
+  (`crash_handler`: `fa = si_addr`, `pc = uc_mcontext.pc`).
+- `libhook_impl.so` mengekspor `android_get_exported_namespace` sebagai **`OBJECT` 8 byte di `.bss`** (offset `0x21320`, tidak
+  executable). Alamat crash selalu berakhir `…320`, tetapi log tidak menyebut nama library, jadi kecocokan ini kuat namun **belum**
+  konklusif. Nama yang sama juga diekspor `libmain.so` (objek `.bss`, offset `0x1f77190`) dan sebagai fungsi oleh libdl.
+- `libhook_impl.so` bertanda `GLOBAL` karena `-z global` di `CMakeLists.txt:24` (milik proyek, untuk shim Binder Qualcomm 891.x);
+  ia mengekspor 389 simbol, 369 di antaranya runtime libc++.
+- Pemakaian variabel itu di dalam `libhook_impl.so` benar (memuat penunjuk dari variabel, lalu `blr`), dan diisi dari
+  `dlsym(handle "libdl_android.so", "__loader_android_get_exported_namespace")`. Nama dan handle berbeda, jadi variabel itu tidak
+  bisa menunjuk ke dirinya sendiri. `crash_handler` juga sudah menangani lompatan ke penunjuk null.
+- `libvulkan_freedreno.so` (Turnip v27.0.0-20261213-r3, `minApi 28`): **tidak** mengimpor dan **tidak** memiliki string
+  `android_get_exported_namespace`; `GNU_STACK` RW (tanpa exec-stack); `NEEDED` libhardware, libnativewindow, libsync, liblog,
+  libm, libz, libdl, libc; memuat string jalur gralloc QCOM.
+- Semua library hasil NDK (dan driver) memakai `DT_ANDROID_RELR`; `libmain.so` termuat normal di perangkat itu, jadi format
+  relokasi bukan penyebab.
+- Di log ada tepat satu penolakan SELinux untuk aplikasi, `{ execstack }`, 4 ms dan 11 ms sebelum baris "loaded". Tidak ada library
+  APK atau driver yang meminta exec-stack, jadi asalnya belum diketahui.
+
+**Hipotesis yang saya ajukan lalu gugur oleh bukti (dicatat agar tidak diulang):** (1) driver memanggil `android_get_exported_namespace`
+lewat impor atau `dlsym`: tidak ada impor maupun string di driver; (2) variabel itu berisi alamatnya sendiri: tidak, lihat
+`dlsym` di atas. Karena itu perbaikan "sembunyikan tiga variabel dengan version script" **tidak didukung bukti** sebagai penyebab
+crash ini dan **tidak diterapkan**. (Di model host, simbol bertabrakan memang menghasilkan sidik jari crash yang sama; itu
+membuktikan mekanismenya mungkin, bukan bahwa itu yang terjadi di sini.)
+
+**Belum diketahui:** library pemilik `pc` dan `lr`, dan izin halamannya. Untuk itu `runtime/platform/android.c` kini, pada
+SIGSEGV/SIGBUS, mencetak baris `*** where:` untuk `pc`, `lr`, dan alamat akses: nama file library, basis, offset, simbol (dari
+`dladdr`), lalu baris `/proc/self/maps` yang memuat alamat-alamat itu (ditandai `*`) beserta library adrenotools/driver. Murni
+diagnostik: perilaku handler tidak berubah. Cara membaca: baris `*` untuk `pc` dengan `rw-p` di `libhook_impl.so` berarti CPU
+dikirim ke data; `r-xp` berarti halaman bisa dieksekusi dan penyebabnya lain; `lr` menunjukkan siapa pemanggilnya.
 
 ## 9. Daftar berkas yang berubah
 
 Diubah: `android/botwrecompandroid/app/build.gradle.kts`, `.../src/main/AndroidManifest.xml`,
 `.../java/com/botwrecompandroid/BOTWRecompAndroidActivity.java`, `android/deps/build_deps.sh`, `build_ffmpeg.sh`,
 `build_gen_deps.sh`, `build_unicorn.sh`, `android/build_gamelib.sh`, `runtime/ui/launcher.mm` (komentar),
-`runtime/platform/android.c` (komentar), `README.md`, `README.pt-BR.md`, `docs/las/README.md`, `docs/las/README.pt-BR.md`,
+`runtime/platform/android.c` (komentar; diagnostik crash, bagian 10), `README.md`, `README.pt-BR.md`, `docs/las/README.md`, `docs/las/README.pt-BR.md`,
 `docs/las/ANDROID-PORT.md`.
 
 Ditambah: `.github/workflows/android-build.yml`, `android/tools/check_api_compat.sh`,
@@ -208,3 +269,5 @@ Ditambah: `.github/workflows/android-build.yml`, `android/tools/check_api_compat
 
 Tidak diubah (disengaja): grafis, audio, input, save, native rendering/recompilation, pengaturan performa, `productFlavors`,
 `android/probe`, tabel terjemahan.
+
+Berkas diagnostik tambahan (bagian 10): `runtime/platform/android.c` (fungsi `describe_addr`, `describe_maps`, dipanggil dari `crash_handler`).

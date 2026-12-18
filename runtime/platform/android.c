@@ -868,6 +868,59 @@ static bool null_call_native(ucontext_t *uc, uint64_t pc) {
     return true;
 }
 
+// What the report below can't say, for a SIGSEGV / SIGBUS: which library each address is in, and the kernel's own word on its
+// mapping - the permissions say whether the CPU could run code there (r-xp) or was sent to data (rw-p), and the order of the
+// libraries says what was loaded after what. Diagnostic only: nothing here changes what the handler does. (dladdr gives the file
+// name and base; /proc/self/maps is read with open / read, a line at a time, no allocation.)
+static void describe_addr(const char *label, uint64_t a) {
+    Dl_info di;
+    memset(&di, 0, sizeof di);
+    int ok = a && dladdr((void *)(uintptr_t)a, &di);
+    fprintf(stderr, "*** where: %s %#llx", label, (unsigned long long)a);
+    if (ok && di.dli_fname)
+        fprintf(stderr, " = %s base %#llx +%#llx", di.dli_fname, (unsigned long long)(uintptr_t)di.dli_fbase,
+                (unsigned long long)(a - (uint64_t)(uintptr_t)di.dli_fbase));
+    else
+        fprintf(stderr, " = in no library (dladdr)");
+    if (ok && di.dli_sname)
+        fprintf(stderr, ", symbol %s+%#llx", di.dli_sname, (unsigned long long)(a - (uint64_t)(uintptr_t)di.dli_saddr));
+    fprintf(stderr, "\n");
+}
+
+static void describe_maps(const uint64_t *addrs, int n) {
+    // (the libraries of the Vulkan driver's linker namespace: adrenotools' hooks, the driver itself, what it pulls in)
+    static const char *const names[] = {"hook_impl", "main_hook", "gsl_alloc_hook", "file_redirect_hook", "libdl", "vulkan_freedreno",
+                                        "libhardware", "libvndksupport", "libnativewindow", "libsync", "libmain.so", "linker"};
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "*** where: no /proc/self/maps (errno %d)\n", errno);
+        return;
+    }
+    char buf[4096], line[512];
+    size_t ll = 0;
+    ssize_t r;
+    while ((r = read(fd, buf, sizeof buf)) > 0) {
+        for (ssize_t i = 0; i < r; i++) {
+            if (buf[i] != '\n') {
+                if (ll < sizeof line - 1) line[ll++] = buf[i];
+                continue;
+            }
+            line[ll] = 0;
+            ll = 0;
+            char *dash = strchr(line, '-');
+            uint64_t lo = strtoull(line, NULL, 16), hi = dash ? strtoull(dash + 1, NULL, 16) : 0;
+            int hit = 0;  // 1: holds one of the addresses; 2: one of the libraries above
+            for (int k = 0; k < n; k++)
+                if (addrs[k] && addrs[k] >= lo && addrs[k] < hi) hit = 1;
+            if (!hit)
+                for (size_t k = 0; k < sizeof names / sizeof names[0]; k++)
+                    if (strstr(line, names[k])) hit = 2;
+            if (hit) fprintf(stderr, "*** where: map%s %s\n", hit == 1 ? " *" : "  ", line);
+        }
+    }
+    close(fd);
+}
+
 // (installed through ART's signal chain: ART still handles its own faults first)
 static void crash_handler(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *uc = ctx;
@@ -896,6 +949,13 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
         fprintf(stderr, "*** SIGSEGV code %d (%s), write %d, page tracking %d, odd write faults %llu\n", si->si_code,
                 si->si_code == SEGV_ACCERR ? "no access" : si->si_code == SEGV_MAPERR ? "not mapped" : "other", g_fault_wnr,
                 st, (unsigned long long)odd);
+    }
+    if (sig == SIGSEGV || sig == SIGBUS) {  // (which library, which mapping: see describe_addr)
+        uint64_t addrs[3] = {pc, lr, fa};
+        describe_addr("pc", pc);
+        describe_addr("lr", lr);
+        if (fa != pc) describe_addr("fault address", fa);
+        describe_maps(addrs, 3);
     }
     char what[32];
     snprintf(what, sizeof what, "signal %d", sig);
