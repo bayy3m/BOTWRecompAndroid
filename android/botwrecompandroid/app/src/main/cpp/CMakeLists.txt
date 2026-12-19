@@ -21,6 +21,10 @@ add_subdirectory(${R}/third_party/libadrenotools ${CMAKE_BINARY_DIR}/adrenotools
 # Qualcomm's custom drivers (891.x) on Android 15: an API 36 Binder symbol they import, defined in the driver's namespace
 # (android/common/adreno_binder_compat.c; -z global so the driver's libraries find it)
 target_sources(hook_impl PRIVATE ${R}/android/common/adreno_binder_compat.c)
+# Turnip builds import the C11 threads functions (call_once, mtx_*, cnd_*, thrd_*) and getpwuid_r, which Android's libc only has from
+# Android 11 on: 'cannot locate symbol "call_once"' on Android 10. Defined here for the driver's namespace, and calling libc's own
+# where it has them (android/common/c11_threads_compat.c; docs/ANDROID10-COMPAT.md section 11)
+target_sources(hook_impl PRIVATE ${R}/android/common/c11_threads_compat.c)
 target_link_options(hook_impl PRIVATE -z global)
 # (global means the names it exports are what the driver's namespace binds to: three of linkernsbypass's variables are named like
 # libdl's functions, and Android 10's Vulkan loader calls one of them - android/common/hook_impl.map hides those three)

@@ -280,16 +280,68 @@ aplikasi sudah punya jalur mundur ke driver sistem (`FAILED, using the system dr
 **Diagnostik tetap dipertahankan:** `runtime/platform/android.c` (`describe_addr`, `describe_maps`, dipanggil dari `crash_handler`)
 mencetak `*** where:` untuk `pc`, `lr`, dan alamat akses pada SIGSEGV/SIGBUS. Murni diagnostik; tidak mengubah perilaku handler.
 
+## 11. Driver tidak termuat: `cannot locate symbol "call_once"` (log-7, Black Shark 2, Android 10)
+
+**Hasil log-7 (tiga percobaan):**
+- Driver sistem (dua percobaan): `Adreno (TM) 640 (api 1.1.87)`, lalu `FATAL ... missing: VK_KHR_timeline_semaphore,
+  VK_KHR_shader_float16_int8, VK_KHR_8bit_storage`. Ini batas driver stok GPU itu, bukan bug aplikasi; tidak ada perubahan kode
+  yang bisa menambahkan ekstensi yang tidak dimiliki driver.
+- Turnip (percobaan ketiga): **tidak ada lagi SIGSEGV** (perbaikan `hook_impl.map` bagian 10 melewati crash itu), dan hook adrenotools
+  berjalan, tetapi: `hook_android_dlopen_ext: hook failed: failed to load custom driver: dlopen failed: cannot locate symbol
+  "call_once" referenced by .../libvulkan_freedreno.so`. Loader lalu mundur ke driver sistem, sehingga berakhir di FATAL yang sama.
+
+**Analisis `libvulkan_freedreno.so` (Turnip v27.0.0-20261213-r3), dari ELF dan instruksinya:**
+- 15 impor yang tidak ada di libc Android 10: `call_once`, `mtx_init/lock/unlock/destroy`, `cnd_init/signal/broadcast/wait/destroy`,
+  `thrd_create/join/current/yield` (C11 `<threads.h>`) dan `getpwuid_r`. Jumlah titik panggil: `mtx_lock` 108, `mtx_unlock` 114,
+  `mtx_init` 62, `mtx_destroy` 71, `call_once` 15, `thrd_join` 6, `cnd_signal` 6, `cnd_broadcast` 5, `cnd_init` 4, `cnd_wait` 4,
+  `thrd_create` 4, `getpwuid_r` 2. `dlopen` hanya melaporkan simbol pertama yang hilang, jadi galat itu menyembunyikan yang lain.
+- `mtx_init` dipanggil dengan argumen tipe `1` di 60 dari 62 titik: header tempat driver dibangun memakai `mtx_plain = 1`.
+- `minApi: 28` di `meta.json` paket itu tidak benar untuk binarinya. Impor lain yang saya telaah (libc, libm, libandroid, libsync,
+  libhardware, `__cxa_*`) tampak aman di Android 10, tetapi itu penilaian dari pengetahuan saya tentang NDK, bukan pengecekan terhadap
+  libc perangkat.
+- **Koreksi:** saya sempat menulis bahwa fungsi C11 threads baru ada di Android 15 (API 35). Itu keliru. Catatan rilis proyek saudara
+  `vaduur/LibertyRecompAndroid` v0.5.9.3 menyebut fungsi itu baru ada sejak Android 11 (API 30). `getpwuid_r` kemungkinan lebih baru
+  (dari ingatan saya tentang header bionic, belum diverifikasi).
+
+**Bukti dari proyek saudara, sebagai peringatan:** v0.5.9.3 memuat perbaikan "aplikasi menyediakan fungsi itu di versi lama", tetapi issue
+#74 di repo itu (LG V40, Android 10) melaporkan galat `call_once` yang sama, padahal lognya mencatat "preloaded C11 threads for API 29".
+Artinya menyediakan fungsi lewat preload di aplikasi tidak cukup di perangkat Android 10 sungguhan. Penyebabnya tidak dijelaskan di sana.
+
+**Yang diterapkan** (`android/common/c11_threads_compat.c`, dikompilasi ke `libhook_impl.so` di `CMakeLists.txt`): definisi untuk 25 fungsi
+C11 threads dan `getpwuid_r`. Berbeda dari preload di aplikasi, `libhook_impl.so` sudah terbukti terlihat oleh pustaka di namespace driver
+(itulah penyebab crash bagian 10), jadi fungsi yang diekspornya terlihat oleh `dlopen` driver. Asumsi ini **belum** terbukti untuk driver
+khususnya: bila hook memuat driver ke namespace lain daripada tempat `libhook_impl.so`, galat yang sama akan muncul lagi.
+Desain defensif: bila libc perangkat punya fungsi aslinya (Android 11+), shim memanggilnya (dicari sekali di `libc.so` sendiri, bukan lewat
+lingkup global yang akan menemukan shim lagi), sehingga perilaku di sana tidak berubah selain satu panggilan tidak langsung. Versi pthread
+hanya berjalan bila libc tidak punya fungsinya. `<threads.h>` tidak di-include (di API 29 ia menandainya tidak tersedia); tipenya tipe pthread
+dan `mtx_plain/recursive/timed = 1/2/4` seperti header bionic. `getpwuid_r` tanpa libc melapor "pengguna tidak ditemukan" (hasil NULL), yang
+ditangani Mesa dengan mencari tempat lain untuk cache shader.
+
+**Diuji di host (glibc, bukan bionic; tidak dikompilasi dengan NDK dan tidak dijalankan di perangkat):**
+- Kompilasi `gcc -Wall -Wextra -Werror` bersih untuk kedua varian.
+- Mode fallback (libc dipaksa tanpa fungsinya), 8 thread: `call_once` tepat sekali; hitungan mutex persis (160.000); nilai kembali thread
+  termasuk negatif; `mtx_trylock` sibuk; `mtx_timedlock` dan `cnd_timedwait` melapor timeout; mutex rekursif tidak deadlock; `cnd_wait` bangun
+  oleh `cnd_signal`; destruktor `tss` jalan. Semua lulus; ThreadSanitizer bersih.
+- Mode forwarding (libc punya fungsinya): 480.067 panggilan benar-benar diteruskan ke fungsi asli; semua pemeriksaan lulus.
+- Dengan `hook_impl.map`, ke-26 nama tetap terekspor dan helper internal tidak bocor.
+
+**Cara membaca log berikutnya:** (1) driver termuat dan `[vk] gpu 0:` menyebut Turnip/`Adreno (TM) 640` dengan api 1.3 atau lebih: lanjut ke
+masalah berikutnya; (2) masih `cannot locate symbol "call_once"`: shim tidak terlihat oleh driver (masalah namespace); (3) simbol lain
+yang hilang: laporkan namanya, daftar 15 impor di atas sudah tercakup; (4) crash baru: baris `*** where:` bagian 10 menunjukkan siapa dan di mana.
+
+**Jalur tanpa kode:** paket Turnip yang dibangun untuk API 29 atau lebih rendah tidak butuh shim ini. Tandanya galat `cannot locate symbol` tidak
+muncul. Paket yang tidak memuat impor C11 threads/`getpwuid_r` bisa dicek dari ELF-nya; saya bisa memeriksa paket yang Anda unggah.
+
 ## 9. Daftar berkas yang berubah
 
 Diubah: `android/botwrecompandroid/app/build.gradle.kts`, `.../src/main/AndroidManifest.xml`,
 `.../java/com/botwrecompandroid/BOTWRecompAndroidActivity.java`, `android/deps/build_deps.sh`, `build_ffmpeg.sh`,
 `build_gen_deps.sh`, `build_unicorn.sh`, `android/build_gamelib.sh`, `runtime/ui/launcher.mm` (komentar),
-`runtime/platform/android.c` (komentar; diagnostik crash, bagian 10), `android/botwrecompandroid/app/src/main/cpp/CMakeLists.txt` (bagian 10), `README.md`, `README.pt-BR.md`, `docs/las/README.md`, `docs/las/README.pt-BR.md`,
+`runtime/platform/android.c` (komentar; diagnostik crash, bagian 10), `android/botwrecompandroid/app/src/main/cpp/CMakeLists.txt` (bagian 10 dan 11), `README.md`, `README.pt-BR.md`, `docs/las/README.md`, `docs/las/README.pt-BR.md`,
 `docs/las/ANDROID-PORT.md`.
 
 Ditambah: `.github/workflows/android-build.yml`, `android/tools/check_api_compat.sh`,
-`android/tools/api_compat_allow.txt`, `android/common/hook_impl.map` (bagian 10), `docs/ANDROID10-COMPAT.md` (berkas ini).
+`android/tools/api_compat_allow.txt`, `android/common/hook_impl.map` (bagian 10), `android/common/c11_threads_compat.c` (bagian 11), `docs/ANDROID10-COMPAT.md` (berkas ini).
 
 Tidak diubah (disengaja): grafis, audio, input, save, native rendering/recompilation, pengaturan performa, `productFlavors`,
 `android/probe`, tabel terjemahan.
